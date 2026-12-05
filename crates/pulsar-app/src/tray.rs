@@ -7,16 +7,16 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 use crate::engine_host::EngineHost;
+use crate::settings::Language;
 use crate::show_main_window;
 
-/// Install the tray icon with its menu.
-pub fn setup(app: &AppHandle, host: Arc<EngineHost>) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Show Pulsar", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "Start / Stop", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Pulsar", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &toggle, &quit_item])?;
+const TRAY_ID: &str = "main";
 
-    let mut builder = TrayIconBuilder::with_id("main")
+/// Install the tray icon with its menu.
+pub fn setup(app: &AppHandle, host: Arc<EngineHost>, language: Language) -> tauri::Result<()> {
+    let menu = build_menu(app, language)?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Pulsar")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -44,6 +44,25 @@ pub fn setup(app: &AppHandle, host: Arc<EngineHost>) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// Rebuild the tray menu in `language`.
+pub fn apply_language(app: &AppHandle, language: Language) -> tauri::Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    tray.set_menu(Some(build_menu(app, language)?))
+}
+
+fn build_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tauri::Wry>> {
+    let (show, toggle, quit) = match language {
+        Language::En => ("Show Pulsar", "Start / Stop", "Quit Pulsar"),
+        Language::Ru => ("Показать Pulsar", "Старт / Стоп", "Выход"),
+    };
+    let show = MenuItem::with_id(app, "show", show, true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", toggle, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
+    Menu::with_items(app, &[&show, &toggle, &quit_item])
 }
 
 /// Stop any run first: a held mouse button must be released before exit.

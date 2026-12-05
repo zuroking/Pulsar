@@ -13,7 +13,8 @@ use crate::hotkey_thread::HotkeyConfig;
 use crate::platform::windows;
 use crate::profiles::{self, ProfilesFile};
 use crate::schedule::Scheduler;
-use crate::settings::{self, AppSettings};
+use crate::settings::{self, AppSettings, Language};
+use crate::tray;
 
 /// Current engine status.
 #[derive(Clone, Serialize)]
@@ -63,11 +64,20 @@ pub fn save_settings(
     app: AppHandle,
     hotkeys: State<'_, Arc<RwLock<HotkeyConfig>>>,
 ) -> Result<(), String> {
+    let previous_language = settings::load().ok().map(|current| current.language);
     settings::save(&settings).map_err(|error| error.to_string())?;
+
     *hotkeys.write().unwrap_or_else(PoisonError::into_inner) = HotkeyConfig {
         start_stop: settings.hotkey_start_stop.clone(),
         emergency_stop: settings.hotkey_emergency_stop.clone(),
     };
+
+    if previous_language != Some(settings.language)
+        && let Err(error) = tray::apply_language(&app, settings.language.unwrap_or(Language::En))
+    {
+        tracing::warn!("could not update the tray menu language: {error}");
+    }
+
     if let Some(window) = app.get_webview_window("main") {
         window
             .set_always_on_top(settings.always_on_top)
@@ -171,9 +181,10 @@ pub fn cancel_schedule(scheduler: State<'_, Scheduler>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn relaunch_as_admin(app: AppHandle, host: State<'_, Arc<EngineHost>>) -> Result<(), String> {
-    windows::relaunch_as_admin().map_err(|error| error.to_string())?;
-    // A held mouse button must be released before the process exits.
+    // A held mouse button must be released before the process exits, and no
+    // clicks may run while the UAC prompt is up.
     host.stop_and_wait(std::time::Duration::from_secs(1));
+    windows::relaunch_as_admin().map_err(|error| error.to_string())?;
     app.exit(0);
     Ok(())
 }

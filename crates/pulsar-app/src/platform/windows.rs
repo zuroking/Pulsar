@@ -234,8 +234,13 @@ impl Clock for WindowsClock {
             let remaining = deadline - now;
             let armed = remaining.saturating_sub(self.wake_latency.get());
             let Some(timer) = self.timer else {
-                std::thread::sleep(remaining);
-                return !stop.load(Ordering::Relaxed);
+                // No waitable timer: slice the wait so a stop is still
+                // noticed within a few milliseconds.
+                if stop.load(Ordering::Relaxed) {
+                    return false;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(1)));
+                continue;
             };
             let started = self.now();
             if !arm_timer(timer, armed) {

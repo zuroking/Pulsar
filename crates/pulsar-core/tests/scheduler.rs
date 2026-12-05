@@ -57,6 +57,22 @@ fn re_anchors_instead_of_bursting_after_a_stall() {
 }
 
 #[test]
+fn zero_delay_does_not_reset_the_anchor() {
+    let clock = VirtualClock::new();
+    let stop = AtomicBool::new(false);
+    let mut scheduler = DeadlineScheduler::new(clock.now());
+
+    // The system is already 5 ms late.
+    clock.advance(Duration::from_millis(5));
+
+    // A zero-delay wait must not re-anchor to now...
+    assert!(scheduler.wait(&clock, Duration::ZERO, &stop));
+    // ...so the next wait still lands 10 ms after the original anchor.
+    assert!(scheduler.wait(&clock, Duration::from_millis(10), &stop));
+    assert_eq!(clock.now(), Duration::from_millis(10));
+}
+
+#[test]
 fn wait_reports_a_pending_stop() {
     let clock = VirtualClock::new();
     let stop = AtomicBool::new(true);

@@ -215,10 +215,13 @@ fn worker(
 ) {
     let mut rng = rand::rng();
     while let Ok(EngineCommand::Start(profile, epoch)) = receiver.recv() {
-        // A stop that arrived after this Start was queued must not be lost.
+        // A stop that arrived after this Start was queued must not be lost:
+        // clear the flag, then put it back if a newer stop exists.
+        stop.store(false, Ordering::Relaxed);
         if stop_epoch.load(Ordering::SeqCst) == epoch {
-            stop.store(false, Ordering::Relaxed);
             stop_event.reset();
+        } else {
+            stop.store(true, Ordering::Relaxed);
         }
         running.store(true, Ordering::Relaxed);
         let _ = app.emit(EVENT_STARTED, ());

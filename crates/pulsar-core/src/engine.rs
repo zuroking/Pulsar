@@ -240,9 +240,21 @@ where
     /// One down/up pair. Returns whether the click limit is now reached.
     fn click(&mut self, button: MouseButton) -> Result<bool, InputError> {
         self.input.button_down(button)?;
-        self.input.button_up(button)?;
+        self.release(button)?;
         self.record_click();
         Ok(self.limit_reached())
+    }
+
+    /// Release a button, retrying once: a stuck button is worse than a lost
+    /// error.
+    fn release(&mut self, button: MouseButton) -> Result<(), InputError> {
+        match self.input.button_up(button) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = self.input.button_up(button);
+                Err(error)
+            }
+        }
     }
 
     fn record_click(&mut self) {
@@ -297,7 +309,7 @@ where
                     .sleep_until_interruptible(self.clock.now() + hold_for, self.stop);
                 self.scheduler
                     .record_planned(self.clock.now().saturating_sub(hold_start));
-                if let Err(error) = self.input.button_up(step.button) {
+                if let Err(error) = self.release(step.button) {
                     return Some(StopReason::Error(error));
                 }
                 self.record_click();

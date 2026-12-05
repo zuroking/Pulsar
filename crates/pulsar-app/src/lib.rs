@@ -20,7 +20,7 @@ use tauri::{AppHandle, Manager};
 use crate::engine_host::EngineHost;
 use crate::hotkey_thread::HotkeyConfig;
 use crate::schedule::Scheduler;
-use crate::settings::AppSettings;
+use crate::settings::{AppSettings, Language};
 
 pub fn run() {
     let _log_guard = logging::init();
@@ -65,7 +65,11 @@ pub fn run() {
             let host = Arc::new(EngineHost::spawn(app.handle().clone())?);
             hotkey_thread::spawn(Arc::clone(&host), Arc::clone(&hotkey_config));
             let scheduler = Scheduler::spawn(Arc::clone(&host), app.handle().clone());
-            tray::setup(app.handle(), Arc::clone(&host))?;
+            tray::setup(
+                app.handle(),
+                Arc::clone(&host),
+                settings.language.unwrap_or(Language::En),
+            )?;
             if settings.always_on_top
                 && let Some(window) = app.get_webview_window("main")
             {

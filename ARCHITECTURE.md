@@ -73,6 +73,7 @@ Simple mode is a UI projection of a one-step profile, not a second engine.
 | Tauri main | windows, tray, IPC |
 | Engine host | run loop, input backend, stats (events at ~10 Hz) |
 | Hotkey | `RegisterHotKey` message loop, sets the stop flag directly |
+| Schedule | waits for a wall-clock start time and the run's stop deadline |
 
 ## Platform notes
 

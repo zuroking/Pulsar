@@ -71,7 +71,6 @@ const profileName = byId<HTMLInputElement>("profile-name");
 const profileSave = byId<HTMLButtonElement>("profile-save");
 const profileDelete = byId<HTMLButtonElement>("profile-delete");
 
-const scheduleEnabled = byId<HTMLInputElement>("schedule-enabled");
 const scheduleTime = byId<HTMLInputElement>("schedule-time");
 const scheduleDurationEnabled = byId<HTMLInputElement>("schedule-duration-enabled");
 const scheduleDuration = byId<HTMLInputElement>("schedule-duration");
@@ -519,10 +518,6 @@ hotkeyEmergency.addEventListener("click", () => startCapture("emergency"));
 
 // ---------- schedule ----------
 
-scheduleEnabled.addEventListener("change", () => {
-  scheduleTime.disabled = !scheduleEnabled.checked;
-});
-
 scheduleDurationEnabled.addEventListener("change", () => {
   scheduleDuration.disabled = !scheduleDurationEnabled.checked;
 });
@@ -581,7 +576,6 @@ void listen<number>("schedule://armed", ({ payload }) => {
   setScheduleState("schedule.armed", time);
 });
 void listen("schedule://fired", () => setScheduleState("schedule.fired"));
-void listen("schedule://finished", () => setScheduleState("schedule.finished"));
 void listen("schedule://cancelled", () => setScheduleState("schedule.cancelled"));
 void listen<string>("schedule://failed", ({ payload }) => {
   setScheduleState("");
@@ -618,6 +612,9 @@ void listen<ProgressReport>("engine://progress", ({ payload }) => {
 
 void listen<RunReport>("engine://stopped", ({ payload }) => {
   noteEngineEvent();
+  if (getState().scheduleKey === "schedule.fired") {
+    setScheduleState("schedule.finished");
+  }
   const reasonKey = `reason.${payload.stop_reason}`;
   dispatch({
     running: false,
