@@ -19,6 +19,21 @@
         "minWidth": 480,
         "minHeight": 520,
         "resizable": true
+      },
+      {
+        "label": "hud",
+        "url": "hud.html",
+        "title": "Pulsar HUD",
+        "width": 280,
+        "height": 56,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false,
+        "focus": false,
+        "shadow": false,
+        "transparent": true
       }
     ],
     "security": {

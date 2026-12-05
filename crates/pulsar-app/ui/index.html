@@ -13,7 +13,73 @@
         <h1 class="app__title"><span class="app__dot" aria-hidden="true"></span>Pulsar</h1>
         <span class="app__badge">0.1.0</span>
       </header>
-      <p class="app__hint">Auto clicker for Windows</p>
+
+      <section class="panel" aria-label="Click settings">
+        <div class="field">
+          <label class="field__label" for="interval">Interval</label>
+          <div class="field__row">
+            <input id="interval" class="input input--num" type="number" min="1" max="86400000" step="1" value="100" />
+            <span class="unit">ms</span>
+            <output id="cps" class="readout">≈ 10.0 CPS</output>
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="field__label" id="button-label">Button</span>
+          <div class="segmented" id="button" role="radiogroup" aria-labelledby="button-label">
+            <button type="button" class="segmented__item is-active" data-value="left" role="radio" aria-checked="true">Left</button>
+            <button type="button" class="segmented__item" data-value="middle" role="radio" aria-checked="false">Middle</button>
+            <button type="button" class="segmented__item" data-value="right" role="radio" aria-checked="false">Right</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field__label" for="action">Action</label>
+          <div class="field__row">
+            <select id="action" class="input">
+              <option value="click">Single click</option>
+              <option value="double">Double click</option>
+              <option value="hold">Hold</option>
+            </select>
+            <input id="hold-ms" class="input input--num" type="number" min="1" max="86400000" value="100" aria-label="Hold duration" hidden />
+            <span id="hold-unit" class="unit" hidden>ms</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="field__label" id="position-label">Position</span>
+          <div class="field__row" role="radiogroup" aria-labelledby="position-label">
+            <label class="radio"><input type="radio" name="position" value="cursor" checked /> Cursor</label>
+            <label class="radio"><input type="radio" name="position" value="fixed" /> Fixed</label>
+            <button id="capture" type="button" class="button button--ghost">Pick…</button>
+          </div>
+          <div class="field__row" id="fixed-coords" hidden>
+            <input id="pos-x" class="input input--num" type="number" value="0" aria-label="X coordinate" />
+            <input id="pos-y" class="input input--num" type="number" value="0" aria-label="Y coordinate" />
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="field__label">Click limit</span>
+          <div class="field__row">
+            <label class="check"><input id="limit-enabled" type="checkbox" /> Stop after</label>
+            <input id="limit" class="input input--num" type="number" min="1" value="100" aria-label="Click limit" disabled />
+            <span class="unit">clicks</span>
+          </div>
+        </div>
+      </section>
+
+      <footer class="controls">
+        <div class="controls__buttons">
+          <button id="start" class="button button--start" type="button">START</button>
+          <button id="stop" class="button button--stop" type="button" disabled>STOP</button>
+        </div>
+        <div class="status" aria-live="polite">
+          <span id="status" class="status__text">Idle</span>
+          <span id="progress" class="status__numbers"></span>
+        </div>
+        <p class="hotkeys">F6 start/stop · Esc stop</p>
+      </footer>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

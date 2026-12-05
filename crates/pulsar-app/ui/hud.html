@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pulsar HUD</title>
+    <link rel="stylesheet" href="/src/styles/tokens.css" />
+    <link rel="stylesheet" href="/src/styles/app.css" />
+  </head>
+  <body class="hud-body">
+    <main class="hud" data-tauri-drag-region>
+      <span class="hud__dot" aria-hidden="true"></span>
+      <span id="hud-stats" class="hud__stats">0 clicks · 0 CPS</span>
+      <button id="hud-stop" class="hud__stop" type="button">STOP</button>
+    </main>
+    <script type="module" src="/src/hud.ts"></script>
+  </body>
+</html>

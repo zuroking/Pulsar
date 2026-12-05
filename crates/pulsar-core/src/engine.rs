@@ -49,7 +49,20 @@ enum WaitOutcome {
     RepeatDone,
 }
 
-/// Run `profile` until it stops.
+/// Receives live progress from a run.
+pub trait RunObserver {
+    /// Called after each step, at most about every 100 ms of run time.
+    fn on_progress(&mut self, summary: &StatsSummary, cps: f64);
+}
+
+impl RunObserver for () {
+    fn on_progress(&mut self, _summary: &StatsSummary, _cps: f64) {}
+}
+
+/// How often progress is reported to the observer.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Run `profile` until it stops, without live progress.
 ///
 /// Returns [`ProfileError`] if the profile cannot run as written. The engine
 /// never leaves a mouse button pressed: a stop requested during a hold
@@ -66,6 +79,28 @@ where
     I: InputBackend,
     R: Rng,
 {
+    run_observed(profile, clock, input, stop, rng, &mut ())
+}
+
+/// Run `profile` until it stops, reporting progress to `observer`.
+///
+/// Returns [`ProfileError`] if the profile cannot run as written. The engine
+/// never leaves a mouse button pressed: a stop requested during a hold
+/// releases the button before returning.
+pub fn run_observed<C, I, R, O>(
+    profile: &Profile,
+    clock: &C,
+    input: &mut I,
+    stop: &AtomicBool,
+    rng: &mut R,
+    observer: &mut O,
+) -> Result<RunOutcome, ProfileError>
+where
+    C: Clock,
+    I: InputBackend,
+    R: Rng,
+    O: RunObserver,
+{
     profile.validate()?;
     let start = clock.now();
     let runner = Runner {
@@ -74,7 +109,9 @@ where
         input,
         stop,
         rng,
+        observer,
         start,
+        last_report: start,
         scheduler: DeadlineScheduler::new(start),
         stats: StatsCollector::new(),
         clicks: 0,
@@ -85,24 +122,27 @@ where
 
 /// Mutable state of one run, so the loop helpers share it without parameter
 /// clumps.
-struct Runner<'a, C, I, R> {
+struct Runner<'a, C, I, R, O> {
     profile: &'a Profile,
     clock: &'a C,
     input: &'a mut I,
     stop: &'a AtomicBool,
     rng: &'a mut R,
+    observer: &'a mut O,
     start: Duration,
+    last_report: Duration,
     scheduler: DeadlineScheduler,
     stats: StatsCollector,
     clicks: u64,
     cycle: u32,
 }
 
-impl<C, I, R> Runner<'_, C, I, R>
+impl<C, I, R, O> Runner<'_, C, I, R, O>
 where
     C: Clock,
     I: InputBackend,
     R: Rng,
+    O: RunObserver,
 {
     fn run(mut self) -> RunOutcome {
         let profile = self.profile;
@@ -127,6 +167,7 @@ where
                 if let Some(reason) = self.wait_or_stop(step.delay_after_ms) {
                     break 'run reason;
                 }
+                self.maybe_report();
             }
 
             self.cycle += 1;
@@ -150,6 +191,24 @@ where
             WaitOutcome::Stopped => Some(StopReason::Requested),
             WaitOutcome::RepeatDone => Some(StopReason::RepeatCompleted),
         }
+    }
+
+    /// Push a progress snapshot to the observer at most every
+    /// [`PROGRESS_INTERVAL`].
+    fn maybe_report(&mut self) {
+        let now = self.clock.now();
+        if now.saturating_sub(self.last_report) < PROGRESS_INTERVAL {
+            return;
+        }
+        self.last_report = now;
+        let elapsed = now.saturating_sub(self.start);
+        let span = elapsed.min(Duration::from_secs(1));
+        let cps = if span.is_zero() {
+            0.0
+        } else {
+            self.stats.cps_in_window(now, span)
+        };
+        self.observer.on_progress(&self.stats.summary(), cps);
     }
 
     /// Wait before or after a step, honouring a `Duration` repeat.

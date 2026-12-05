@@ -1,0 +1,225 @@
+//! Windows input and hotkey adapter.
+//!
+//! All `unsafe` Win32 calls of the application live here, each with a
+//! `// SAFETY:` comment.
+
+use std::mem;
+
+use windows::Win32::Foundation::{GetLastError, HWND, POINT};
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOD_NOREPEAT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_ESCAPE, VK_F6,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetSystemMetrics, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+    PM_REMOVE, PeekMessageW, QS_HOTKEY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, ShowWindow, WM_HOTKEY,
+};
+
+use pulsar_core::model::MouseButton;
+use pulsar_core::ports::{InputBackend, InputError};
+
+/// Hotkey id for F6 (start/stop toggle).
+pub const HOTKEY_START_STOP: i32 = 1;
+/// Hotkey id for Esc (emergency stop).
+pub const HOTKEY_EMERGENCY_STOP: i32 = 2;
+
+/// Raises the system timer resolution to 1 ms while it is alive.
+///
+/// Without it, `Sleep` rounds up to the default ~15.6 ms tick, which breaks
+/// both the click pacing and the < 5 ms stop latency.
+#[derive(Debug)]
+pub struct HighResolutionTimer;
+
+impl HighResolutionTimer {
+    pub fn acquire() -> Self {
+        // SAFETY: timeBeginPeriod has no preconditions; the matching
+        // timeEndPeriod is called on drop.
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+impl Drop for HighResolutionTimer {
+    fn drop(&mut self) {
+        // SAFETY: matches the timeBeginPeriod(1) in acquire().
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
+
+/// Sends mouse input through `SendInput`.
+#[derive(Debug, Default)]
+pub struct WindowsInput;
+
+impl WindowsInput {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl InputBackend for WindowsInput {
+    fn move_to(&mut self, x: i32, y: i32) -> Result<(), InputError> {
+        let (nx, ny) = normalize_to_virtual_screen(x, y);
+        send(mouse_input(
+            nx,
+            ny,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        ))
+    }
+
+    fn button_down(&mut self, button: MouseButton) -> Result<(), InputError> {
+        send(mouse_input(0, 0, button_flags(button, true)))
+    }
+
+    fn button_up(&mut self, button: MouseButton) -> Result<(), InputError> {
+        send(mouse_input(0, 0, button_flags(button, false)))
+    }
+}
+
+/// Current cursor position in virtual-screen pixels.
+pub fn cursor_position() -> Result<(i32, i32), InputError> {
+    let mut point = POINT::default();
+    // SAFETY: `point` is a valid out pointer for the duration of the call.
+    if unsafe { GetCursorPos(&mut point) }.is_err() {
+        return Err(os_error());
+    }
+    Ok((point.x, point.y))
+}
+
+/// Show a window without activating it.
+///
+/// The HUD must appear above the target application without stealing focus
+/// from it.
+pub fn show_no_activate(window: &tauri::WebviewWindow) -> Result<(), InputError> {
+    let hwnd = window.hwnd().map_err(|_| InputError::Rejected)?;
+    // SAFETY: the handle is a live window owned by this process; the
+    // conversion only rewraps the same raw pointer in the HWND type of the
+    // windows crate version used here.
+    let _ = unsafe { ShowWindow(HWND(hwnd.0), SW_SHOWNOACTIVATE) };
+    Ok(())
+}
+
+/// Register F6 as the start/stop hotkey on the calling thread.
+pub fn register_start_stop() -> Result<(), InputError> {
+    register(HOTKEY_START_STOP, VK_F6)
+}
+
+/// Register Esc as the emergency stop on the calling thread.
+pub fn register_emergency_stop() -> Result<(), InputError> {
+    register(HOTKEY_EMERGENCY_STOP, VK_ESCAPE)
+}
+
+/// Release the emergency stop.
+pub fn unregister_emergency_stop() -> Result<(), InputError> {
+    // SAFETY: no pointers; the hotkey belongs to the calling thread.
+    unsafe { UnregisterHotKey(None, HOTKEY_EMERGENCY_STOP) }.map_err(|_| os_error())
+}
+
+fn register(id: i32, key: VIRTUAL_KEY) -> Result<(), InputError> {
+    // SAFETY: no pointers; the hotkey is associated with the calling thread's
+    // message queue, which must exist (created by the first message call).
+    unsafe { RegisterHotKey(None, id, MOD_NOREPEAT, u32::from(key.0)) }.map_err(|_| os_error())
+}
+
+/// Wait up to `timeout_ms` for a hotkey press and return its id.
+///
+/// Also pumps the thread's message queue, which is required for
+/// `RegisterHotKey` delivery.
+pub fn wait_for_hotkey(timeout_ms: u32) -> Option<i32> {
+    // SAFETY: the MSG lives on this stack; the call operates on the calling
+    // thread's message queue only.
+    unsafe {
+        MsgWaitForMultipleObjectsEx(None, timeout_ms, QS_HOTKEY, MWMO_INPUTAVAILABLE);
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_HOTKEY {
+                return Some(msg.wParam.0 as i32);
+            }
+        }
+    }
+    None
+}
+
+fn send(input: INPUT) -> Result<(), InputError> {
+    // SAFETY: `input` is fully initialized and valid for the call.
+    let sent = unsafe { SendInput(&[input], mem::size_of::<INPUT>() as i32) };
+    if sent == 1 { Ok(()) } else { Err(os_error()) }
+}
+
+fn os_error() -> InputError {
+    // SAFETY: GetLastError has no preconditions.
+    InputError::Os {
+        code: unsafe { GetLastError() }.0,
+    }
+}
+
+fn mouse_input(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn button_flags(button: MouseButton, down: bool) -> MOUSE_EVENT_FLAGS {
+    match (button, down) {
+        (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
+        (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
+        (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+        (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
+        (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+        (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
+    }
+}
+
+/// Convert virtual-screen pixels to SendInput's 0..=65535 absolute space.
+fn normalize_to_virtual_screen(x: i32, y: i32) -> (i32, i32) {
+    // SAFETY: GetSystemMetrics takes an enum index and no pointers.
+    let (left, top, width, height) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    (normalize(x, left, width), normalize(y, top, height))
+}
+
+fn normalize(value: i32, origin: i32, extent: i32) -> i32 {
+    let span = i64::from(extent).saturating_sub(1).max(1);
+    let offset = i64::from(value) - i64::from(origin);
+    let scaled = (offset * 65_535 + span / 2) / span;
+    scaled.clamp(0, 65_535) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "sends real input to the desktop; run with --ignored on an interactive session"]
+    fn cursor_round_trips_through_absolute_normalization() {
+        let (x, y) = cursor_position().expect("cursor position is available");
+        let mut input = WindowsInput::new();
+        input.move_to(x, y).expect("the move is accepted");
+        let (back_x, back_y) = cursor_position().expect("cursor position is available");
+        assert!((x - back_x).abs() <= 1, "x {x} -> {back_x}");
+        assert!((y - back_y).abs() <= 1, "y {y} -> {back_y}");
+    }
+}

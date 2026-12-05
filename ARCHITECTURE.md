@@ -78,7 +78,13 @@ Simple mode is a UI projection of a one-step profile, not a second engine.
 
 - Absolute coordinates are normalized to 0..65535 over the virtual screen
   (multi-monitor, negative X).
-- DPI awareness: per-monitor v2.
+- DPI awareness: per-monitor v2 (set by tao at startup; verified in its source
+  in M2).
+- Waiting: `timeBeginPeriod(1)` is held for the duration of each run
+  (`HighResolutionTimer`); without it `Sleep` rounds up to ~15.6 ms and both
+  pacing and stop latency degrade.
+- The HUD is shown with `ShowWindow(SW_SHOWNOACTIVATE)` so it never steals
+  focus from the target application.
 - The app runs as `asInvoker`; elevated windows need the explicit
   “Relaunch as administrator” path (`ShellExecuteW` with `runas`).
 - Single instance: a second launch focuses the running window.

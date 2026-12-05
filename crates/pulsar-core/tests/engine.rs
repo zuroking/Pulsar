@@ -3,11 +3,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pulsar_core::clock::VirtualClock;
-use pulsar_core::engine::{StopReason, run};
+use pulsar_core::engine::{RunObserver, StopReason, run, run_observed};
 use pulsar_core::model::{
     ClickAction, MouseButton, Position, Profile, ProfileError, RepeatMode, Step,
 };
 use pulsar_core::ports::{Clock, InputBackend, InputError};
+use pulsar_core::stats::StatsSummary;
 use pulsar_core::testing::{RecordedEvent, RecordingBackend};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -345,4 +346,38 @@ fn invalid_profile_is_rejected() {
 
     assert_eq!(result, Err(ProfileError::EmptySteps));
     assert!(input.events().is_empty());
+}
+
+struct CountingObserver {
+    calls: usize,
+    last: Option<(StatsSummary, f64)>,
+}
+
+impl RunObserver for CountingObserver {
+    fn on_progress(&mut self, summary: &StatsSummary, cps: f64) {
+        self.calls += 1;
+        self.last = Some((summary.clone(), cps));
+    }
+}
+
+#[test]
+fn progress_is_reported_while_running() {
+    let clock = VirtualClock::new();
+    let mut input = RecordingBackend::new();
+    let stop = AtomicBool::new(false);
+    let mut rng = seeded_rng();
+    let mut observer = CountingObserver {
+        calls: 0,
+        last: None,
+    };
+    let profile = profile(vec![click_step(10, 0)], RepeatMode::Cycles { count: 10 });
+
+    let outcome = run_observed(&profile, &clock, &mut input, &stop, &mut rng, &mut observer)
+        .expect("engine should run");
+
+    // 100 ms of run time at a 100 ms report interval: exactly one report.
+    assert_eq!(observer.calls, 1);
+    let (summary, cps) = observer.last.expect("a report was delivered");
+    assert_eq!(summary.clicks, outcome.stats.clicks);
+    assert!((cps - 100.0).abs() < 1e-6, "cps was {cps}");
 }

@@ -12,5 +12,11 @@ export default defineConfig({
     target: "es2022",
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      input: {
+        main: "index.html",
+        hud: "hud.html",
+      },
+    },
   },
 });
