@@ -86,7 +86,10 @@ Simple mode is a UI projection of a one-step profile, not a second engine.
 ## Deliberate Deviations
 
 Changes that deviate from `PLAN.md` are recorded here with date, reason and
-impact. Empty until the first deviation.
+impact.
 
 | # | Date | Deviation | Reason | Impact |
 |---|---|---|---|---|
+| 1 | 2026-12-05 | `RepeatMode` uses struct variants (`Cycles { count }`, `Duration { ms }`) instead of tuple variants (`Cycles(u32)`) | serde's internally tagged enum (`tag = "mode"`) cannot serialize newtype variants of primitives | JSON is `{"mode":"cycles","count":3}`; semantics unchanged |
+| 2 | 2026-12-05 | `engine::run` validates the profile and returns `Result<RunOutcome, ProfileError>`; any delay or hold is capped at 24 h (`MAX_DELAY_MS`) | empty steps under `RepeatMode::Forever` would spin forever; unbounded delays are a footgun | callers must handle `Err` before showing a run as started |
+| 3 | 2026-12-05 | The core `SystemClock` is a plain `std::thread::sleep` implementation; high-resolution waiting is a Windows adapter concern behind the `Clock` port | keeps `pulsar-core` OS-free | M2 measures timing and may supply a high-resolution clock from the app |
