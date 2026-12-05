@@ -5,14 +5,92 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use pulsar_core::clock::SystemClock;
 use pulsar_core::engine::{RunObserver, RunOutcome, StopReason, run_observed};
 use pulsar_core::model::{Profile, ProfileError};
 use pulsar_core::stats::StatsSummary;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppError;
-use crate::platform::windows::{HighResolutionTimer, WindowsInput, show_no_activate};
+use crate::platform::windows::{
+    HighResolutionTimer, StopEvent, WindowsClock, WindowsInput, show_no_activate,
+};
+
+#[cfg(test)]
+mod pacing_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use pulsar_core::engine::run;
+    use pulsar_core::model::{ClickAction, MouseButton, Position, Profile, RepeatMode, Step};
+    use pulsar_core::ports::Clock;
+    use pulsar_core::testing::RecordingBackend;
+
+    use super::{HighResolutionTimer, StopEvent, WindowsClock};
+
+    fn measure(interval_ms: u64, duration_ms: u64) {
+        let _timer = HighResolutionTimer::acquire();
+        let stop_event = Arc::new(StopEvent::create().expect("stop event is available"));
+        let clock = WindowsClock::new(stop_event);
+        let mut input = RecordingBackend::new();
+        let stop = AtomicBool::new(false);
+        let mut rng = rand::rng();
+        let step = Step {
+            position: Position::Cursor,
+            button: MouseButton::Left,
+            action: ClickAction::Click,
+            delay_before_ms: interval_ms,
+            delay_after_ms: 0,
+        };
+        let mut profile = Profile::new("bench", vec![step]);
+        profile.repeat = RepeatMode::Duration { ms: duration_ms };
+        let outcome = run(&profile, &clock, &mut input, &stop, &mut rng).expect("profile is valid");
+        let cps = outcome.stats.clicks as f64 / outcome.elapsed.as_secs_f64();
+        eprintln!(
+            "interval {interval_ms} ms: {} clicks in {:?} => {:.1} CPS (mean {:?}, max lateness {:?}, drift {:?})",
+            outcome.stats.clicks,
+            outcome.elapsed,
+            cps,
+            outcome.stats.mean_interval,
+            outcome.max_lateness,
+            outcome.drift,
+        );
+    }
+
+    #[test]
+    #[ignore = "uses the real clock; run manually"]
+    fn real_clock_pacing() {
+        measure(100, 2000);
+        measure(10, 2000);
+        measure(1, 2000);
+    }
+
+    #[test]
+    #[ignore = "uses the real clock; run manually"]
+    fn waitable_timer_accuracy() {
+        use std::time::Duration;
+
+        let _timer = HighResolutionTimer::acquire();
+        let stop_event = Arc::new(StopEvent::create().expect("stop event is available"));
+        let clock = WindowsClock::new(stop_event);
+        let stop = AtomicBool::new(false);
+        let target = Duration::from_millis(10);
+        let mut samples = Vec::new();
+        for _ in 0..200 {
+            let before = clock.now();
+            let deadline = before + target;
+            clock.sleep_until_interruptible(deadline, &stop);
+            samples.push((clock.now() - before).as_micros() as u64);
+        }
+        samples.sort_unstable();
+        let mean: u64 = samples.iter().sum::<u64>() / samples.len() as u64;
+        eprintln!(
+            "200 x 10 ms waits: mean {mean} us, min {} us, p50 {} us, max {} us",
+            samples[0],
+            samples[samples.len() / 2],
+            samples[samples.len() - 1]
+        );
+    }
+}
 
 /// Event names shared with the frontend.
 pub const EVENT_STARTED: &str = "engine://started";
@@ -28,12 +106,16 @@ pub struct EngineHost {
     sender: Sender<EngineCommand>,
     stop: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    stop_event: Arc<StopEvent>,
     last_profile: Mutex<Option<Profile>>,
 }
 
 impl EngineHost {
     /// Spawn the worker thread that executes runs one at a time.
-    pub fn spawn(app: AppHandle) -> Self {
+    pub fn spawn(app: AppHandle) -> Result<Self, AppError> {
+        let stop_event = Arc::new(
+            StopEvent::create().map_err(|error| AppError::EngineUnavailable(error.to_string()))?,
+        );
         let (sender, receiver) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(false));
@@ -41,10 +123,11 @@ impl EngineHost {
             sender,
             stop: Arc::clone(&stop),
             running: Arc::clone(&running),
+            stop_event: Arc::clone(&stop_event),
             last_profile: Mutex::new(None),
         };
-        thread::spawn(move || worker(&receiver, &stop, &running, &app));
-        host
+        thread::spawn(move || worker(&receiver, &stop, &running, &app, &stop_event));
+        Ok(host)
     }
 
     /// Start a run with `profile`, stopping the current one first.
@@ -63,6 +146,7 @@ impl EngineHost {
     /// Ask the engine to stop; safe to call from any thread.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.stop_event.signal();
     }
 
     pub fn is_running(&self) -> bool {
@@ -93,17 +177,19 @@ fn worker(
     stop: &AtomicBool,
     running: &AtomicBool,
     app: &AppHandle,
+    stop_event: &Arc<StopEvent>,
 ) {
     let mut rng = rand::rng();
     while let Ok(EngineCommand::Start(profile)) = receiver.recv() {
         stop.store(false, Ordering::Relaxed);
+        stop_event.reset();
         running.store(true, Ordering::Relaxed);
         let _ = app.emit(EVENT_STARTED, ());
         set_hud_visible(app, true);
 
         // 1 ms timer resolution for accurate pacing and fast stops.
         let _timer = HighResolutionTimer::acquire();
-        let clock = SystemClock::new();
+        let clock = WindowsClock::new(Arc::clone(stop_event));
         let mut input = WindowsInput::new();
         let mut observer = ProgressEmitter { app: app.clone() };
         let result = run_observed(&profile, &clock, &mut input, stop, &mut rng, &mut observer);

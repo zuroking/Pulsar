@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use rand::{Rng, RngExt};
 
-use crate::clock::sleep_until_interruptible;
 use crate::model::{
     ClickAction, MAX_DELAY_MS, MouseButton, Position, Profile, ProfileError, RepeatMode, Step,
 };
@@ -293,8 +292,9 @@ where
                     return Some(StopReason::Error(error));
                 }
                 let hold_start = self.clock.now();
-                let completed =
-                    sleep_until_interruptible(self.clock, self.clock.now() + hold_for, self.stop);
+                let completed = self
+                    .clock
+                    .sleep_until_interruptible(self.clock.now() + hold_for, self.stop);
                 self.scheduler
                     .record_planned(self.clock.now().saturating_sub(hold_start));
                 if let Err(error) = self.input.button_up(step.button) {

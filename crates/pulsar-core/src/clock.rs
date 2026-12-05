@@ -1,34 +1,9 @@
 //! Clock implementations: real time and a deterministic virtual clock.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::ports::Clock;
-
-/// Granularity of the stop-flag checks while waiting.
-const STOP_CHECK_SLICE: Duration = Duration::from_millis(1);
-
-/// Sleep until `deadline` in small slices so `stop` is noticed within about
-/// a millisecond. Returns `false` if `stop` was set before the deadline.
-pub fn sleep_until_interruptible<C: Clock + ?Sized>(
-    clock: &C,
-    deadline: Duration,
-    stop: &AtomicBool,
-) -> bool {
-    while clock.now() < deadline {
-        if stop.load(Ordering::Relaxed) {
-            return false;
-        }
-        let now = clock.now();
-        let remaining = deadline.saturating_sub(now);
-        if remaining.is_zero() {
-            break;
-        }
-        clock.sleep_until(now + remaining.min(STOP_CHECK_SLICE));
-    }
-    !stop.load(Ordering::Relaxed)
-}
 
 /// Wall-clock-backed monotonic clock.
 #[derive(Debug)]

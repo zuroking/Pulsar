@@ -3,7 +3,6 @@
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use crate::clock::sleep_until_interruptible;
 use crate::ports::Clock;
 
 /// Schedules waits at absolute deadlines so lateness never accumulates.
@@ -39,7 +38,7 @@ impl DeadlineScheduler {
         if self.anchor.saturating_add(delay) < now {
             self.anchor = now;
         }
-        let completed = sleep_until_interruptible(clock, self.anchor, stop);
+        let completed = clock.sleep_until_interruptible(self.anchor, stop);
         // Time actually spent waiting counts as planned work, even when a stop
         // cuts the wait short; overshoot and stalls stay visible as drift.
         let consumed = clock.now().saturating_sub(before).min(delay);

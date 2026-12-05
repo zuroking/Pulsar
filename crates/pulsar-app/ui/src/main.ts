@@ -99,7 +99,9 @@ function selectedPositionMode(): "cursor" | "fixed" {
 
 function updateCps(): void {
   const interval = clampNumber(intervalInput.value, 1, MAX_DELAY_MS, 100);
-  cpsOutput.textContent = `≈ ${(1000 / interval).toFixed(1)} CPS`;
+  const hold =
+    actionSelect.value === "hold" ? clampNumber(holdInput.value, 1, MAX_DELAY_MS, 100) : 0;
+  cpsOutput.textContent = `≈ ${(1000 / (interval + hold)).toFixed(1)} CPS`;
 }
 
 function buildProfile(): Profile {
@@ -177,7 +179,10 @@ actionSelect.addEventListener("change", () => {
   const hold = actionSelect.value === "hold";
   holdInput.hidden = !hold;
   holdUnit.hidden = !hold;
+  updateCps();
 });
+
+holdInput.addEventListener("input", updateCps);
 
 for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="position"]')) {
   radio.addEventListener("change", () => {

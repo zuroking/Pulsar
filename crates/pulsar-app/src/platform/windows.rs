@@ -3,10 +3,19 @@
 //! All `unsafe` Win32 calls of the application live here, each with a
 //! `// SAFETY:` comment.
 
+use std::cell::Cell;
 use std::mem;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{GetLastError, HWND, POINT};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, POINT, WAIT_OBJECT_0};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, INFINITE,
+    ResetEvent, SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
+    WaitForSingleObject,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOD_NOREPEAT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
@@ -20,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use pulsar_core::model::MouseButton;
-use pulsar_core::ports::{InputBackend, InputError};
+use pulsar_core::ports::{Clock, InputBackend, InputError};
 
 /// Hotkey id for F6 (start/stop toggle).
 pub const HOTKEY_START_STOP: i32 = 1;
@@ -52,6 +61,201 @@ impl Drop for HighResolutionTimer {
             timeEndPeriod(1);
         }
     }
+}
+
+/// Monotonic clock backed by a high-resolution waitable timer.
+///
+/// `std::thread::sleep` rounds every wait up to the system tick (~0.5 ms
+/// average even at 1 ms resolution), which is several percent at 100 CPS;
+/// the waitable timer is accurate to well under 100 µs. Interruptible waits
+/// also watch the stop event, so a stop wakes the clock immediately. If the
+/// timer cannot be created, it falls back to `sleep` (with
+/// [`HighResolutionTimer`] held).
+#[derive(Debug)]
+pub struct WindowsClock {
+    start: Instant,
+    timer: Option<HANDLE>,
+    stop_event: Arc<StopEvent>,
+    /// Exponentially averaged wake-up latency of the timer wait.
+    wake_latency: Cell<Duration>,
+}
+
+/// Manual-reset event used to wake the engine clock when a run must stop.
+#[derive(Debug)]
+pub struct StopEvent(HANDLE);
+
+// SAFETY: Win32 event handles are process-wide kernel objects; waiting on and
+// signaling them from other threads is explicitly supported.
+unsafe impl Send for StopEvent {}
+unsafe impl Sync for StopEvent {}
+
+impl StopEvent {
+    pub fn create() -> Result<Self, InputError> {
+        // SAFETY: plain Win32 event creation without attributes or name.
+        unsafe { CreateEventW(None, true, false, None) }
+            .map(Self)
+            .map_err(|_| os_error())
+    }
+
+    /// Set the event, waking every wait on it.
+    pub fn signal(&self) {
+        // SAFETY: the handle is valid for the lifetime of self.
+        unsafe {
+            let _ = SetEvent(self.0);
+        }
+    }
+
+    /// Clear the event before a new run starts.
+    pub fn reset(&self) {
+        // SAFETY: the handle is valid for the lifetime of self.
+        unsafe {
+            let _ = ResetEvent(self.0);
+        }
+    }
+
+    pub fn handle(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for StopEvent {
+    fn drop(&mut self) {
+        // SAFETY: the handle was created in create() and is closed once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+impl WindowsClock {
+    /// `stop_event` is the manual-reset event set by the engine host on stop.
+    pub fn new(stop_event: Arc<StopEvent>) -> Self {
+        let timer = create_waitable_timer();
+        if timer.is_none() {
+            eprintln!("warning: waitable timer unavailable, falling back to Sleep");
+        }
+        Self {
+            start: Instant::now(),
+            timer,
+            stop_event,
+            wake_latency: Cell::new(Duration::ZERO),
+        }
+    }
+
+    /// Feed one observed wake-up back into the latency estimate.
+    fn observe_wake(&self, started: Duration, armed: Duration) {
+        let waited = self.now().saturating_sub(started);
+        let latency = waited.saturating_sub(armed);
+        let current = self.wake_latency.get();
+        let next = (current.as_nanos() * 7 + latency.as_nanos()) / 8;
+        let clamped = u64::try_from(next.min(2_000_000)).unwrap_or(2_000_000);
+        self.wake_latency.set(Duration::from_nanos(clamped));
+    }
+}
+
+fn create_waitable_timer() -> Option<HANDLE> {
+    // SAFETY: plain Win32 timer creation; a successful handle is owned by
+    // WindowsClock and closed in its Drop.
+    unsafe {
+        match CreateWaitableTimerExW(
+            None,
+            None,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS.0,
+        ) {
+            Ok(timer) => Some(timer),
+            Err(error) => {
+                eprintln!(
+                    "warning: high-resolution timer unavailable ({error}), retrying without the flag"
+                );
+                CreateWaitableTimerExW(None, None, 0, TIMER_ALL_ACCESS.0).ok()
+            }
+        }
+    }
+}
+
+impl Drop for WindowsClock {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer {
+            // SAFETY: the handle was created in new() and is closed once.
+            unsafe {
+                let _ = CloseHandle(timer);
+            }
+        }
+    }
+}
+
+impl Clock for WindowsClock {
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn sleep_until(&self, deadline: Duration) {
+        loop {
+            let now = self.now();
+            if now >= deadline {
+                return;
+            }
+            let remaining = deadline - now;
+            let armed = remaining.saturating_sub(self.wake_latency.get());
+            let Some(timer) = self.timer else {
+                std::thread::sleep(remaining);
+                return;
+            };
+            let started = self.now();
+            if !arm_timer(timer, armed) {
+                std::thread::sleep(remaining);
+                return;
+            }
+            // SAFETY: the timer is valid and was just armed.
+            unsafe {
+                WaitForSingleObject(timer, INFINITE);
+            }
+            self.observe_wake(started, armed);
+        }
+    }
+
+    fn sleep_until_interruptible(&self, deadline: Duration, stop: &AtomicBool) -> bool {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        loop {
+            let now = self.now();
+            if now >= deadline {
+                return true;
+            }
+            let remaining = deadline - now;
+            let armed = remaining.saturating_sub(self.wake_latency.get());
+            let Some(timer) = self.timer else {
+                std::thread::sleep(remaining);
+                return !stop.load(Ordering::Relaxed);
+            };
+            let started = self.now();
+            if !arm_timer(timer, armed) {
+                std::thread::sleep(remaining);
+                return !stop.load(Ordering::Relaxed);
+            }
+            // SAFETY: both handles are valid for the duration of the wait;
+            // the stop event is owned by the engine host.
+            let handles = [timer, self.stop_event.handle()];
+            let result = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+            if result != WAIT_OBJECT_0 {
+                return !stop.load(Ordering::Relaxed);
+            }
+            self.observe_wake(started, armed);
+        }
+    }
+}
+
+/// Arm a waitable timer for `remaining` from now.
+fn arm_timer(timer: HANDLE, remaining: Duration) -> bool {
+    // Relative due time in 100 ns units: negative means relative.
+    let due = -i64::try_from(remaining.as_nanos() / 100)
+        .unwrap_or(i64::MAX)
+        .max(1);
+    // SAFETY: `timer` is a valid waitable-timer handle and `due` lives on the
+    // stack for the duration of the call.
+    unsafe { SetWaitableTimer(timer, &due, 0, None, None, false).is_ok() }
 }
 
 /// Sends mouse input through `SendInput`.

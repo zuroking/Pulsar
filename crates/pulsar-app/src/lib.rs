@@ -25,7 +25,7 @@ pub fn run() {
             ipc::capture_cursor_position
         ])
         .setup(|app| {
-            let host = Arc::new(EngineHost::spawn(app.handle().clone()));
+            let host = Arc::new(EngineHost::spawn(app.handle().clone())?);
             hotkeys::spawn(Arc::clone(&host));
             tray::setup(app.handle(), Arc::clone(&host))?;
             app.manage(host);
