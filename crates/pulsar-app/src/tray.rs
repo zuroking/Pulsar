@@ -48,10 +48,6 @@ pub fn setup(app: &AppHandle, host: Arc<EngineHost>) -> tauri::Result<()> {
 
 /// Stop any run first: a held mouse button must be released before exit.
 fn quit(app: &AppHandle, host: &Arc<EngineHost>) {
-    host.stop();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    while host.is_running() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    host.stop_and_wait(std::time::Duration::from_secs(1));
     app.exit(0);
 }

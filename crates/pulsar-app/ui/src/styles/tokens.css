@@ -27,6 +27,8 @@
   --accent: var(--red-500);
   --danger: var(--red-500);
   --danger-strong: var(--red-600);
+  --start-bg: #f4f4f5;
+  --start-text: #0d0d0f;
 
   /* Typography */
   --font-ui: "Inter Variable", Inter, "Segoe UI", system-ui, sans-serif;
@@ -62,4 +64,6 @@
   --text: #18181b;
   --text-muted: #52525b;
   --text-faint: #a1a1aa;
+  --start-bg: #18181b;
+  --start-text: #fafafa;
 }

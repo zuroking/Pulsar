@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, POINT, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, POINT, WAIT_FAILED};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, INFINITE,
@@ -17,10 +17,11 @@ use windows::Win32::System::Threading::{
     WaitForSingleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOD_NOREPEAT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_ESCAPE, VK_F6,
+    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    MOD_WIN, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, RegisterHotKey, SendInput,
+    UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
@@ -31,10 +32,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use pulsar_core::model::MouseButton;
 use pulsar_core::ports::{Clock, InputBackend, InputError};
 
+use crate::hotkey_binding::HotkeyBinding;
+
 /// Hotkey id for F6 (start/stop toggle).
 pub const HOTKEY_START_STOP: i32 = 1;
 /// Hotkey id for Esc (emergency stop).
 pub const HOTKEY_EMERGENCY_STOP: i32 = 2;
+/// Hotkey id used for conflict checks.
+const HOTKEY_TEST: i32 = 3;
 
 /// Raises the system timer resolution to 1 ms while it is alive.
 ///
@@ -132,7 +137,7 @@ impl WindowsClock {
     pub fn new(stop_event: Arc<StopEvent>) -> Self {
         let timer = create_waitable_timer();
         if timer.is_none() {
-            eprintln!("warning: waitable timer unavailable, falling back to Sleep");
+            tracing::warn!("waitable timer unavailable, falling back to Sleep");
         }
         Self {
             start: Instant::now(),
@@ -165,8 +170,8 @@ fn create_waitable_timer() -> Option<HANDLE> {
         ) {
             Ok(timer) => Some(timer),
             Err(error) => {
-                eprintln!(
-                    "warning: high-resolution timer unavailable ({error}), retrying without the flag"
+                tracing::warn!(
+                    "high-resolution timer unavailable ({error}), retrying without the flag"
                 );
                 CreateWaitableTimerExW(None, None, 0, TIMER_ALL_ACCESS.0).ok()
             }
@@ -208,8 +213,10 @@ impl Clock for WindowsClock {
                 return;
             }
             // SAFETY: the timer is valid and was just armed.
-            unsafe {
-                WaitForSingleObject(timer, INFINITE);
+            let result = unsafe { WaitForSingleObject(timer, INFINITE) };
+            if result == WAIT_FAILED {
+                std::thread::sleep(remaining);
+                return;
             }
             self.observe_wake(started, armed);
         }
@@ -239,10 +246,15 @@ impl Clock for WindowsClock {
             // the stop event is owned by the engine host.
             let handles = [timer, self.stop_event.handle()];
             let result = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-            if result != WAIT_OBJECT_0 {
-                return !stop.load(Ordering::Relaxed);
+            match result.0 {
+                // The timer fired.
+                0 => self.observe_wake(started, armed),
+                // The stop event was signaled.
+                1 => return !stop.load(Ordering::Relaxed),
+                // WAIT_FAILED (or an impossible timeout): end the run rather
+                // than pretend the deadline was reached.
+                _ => return false,
             }
-            self.observe_wake(started, armed);
         }
     }
 }
@@ -310,26 +322,78 @@ pub fn show_no_activate(window: &tauri::WebviewWindow) -> Result<(), InputError>
     Ok(())
 }
 
-/// Register F6 as the start/stop hotkey on the calling thread.
-pub fn register_start_stop() -> Result<(), InputError> {
-    register(HOTKEY_START_STOP, VK_F6)
-}
-
-/// Register Esc as the emergency stop on the calling thread.
-pub fn register_emergency_stop() -> Result<(), InputError> {
-    register(HOTKEY_EMERGENCY_STOP, VK_ESCAPE)
-}
-
-/// Release the emergency stop.
-pub fn unregister_emergency_stop() -> Result<(), InputError> {
-    // SAFETY: no pointers; the hotkey belongs to the calling thread.
-    unsafe { UnregisterHotKey(None, HOTKEY_EMERGENCY_STOP) }.map_err(|_| os_error())
-}
-
-fn register(id: i32, key: VIRTUAL_KEY) -> Result<(), InputError> {
+/// Register `binding` under `id` on the calling thread.
+pub fn register_hotkey(id: i32, binding: &HotkeyBinding) -> Result<(), InputError> {
     // SAFETY: no pointers; the hotkey is associated with the calling thread's
     // message queue, which must exist (created by the first message call).
-    unsafe { RegisterHotKey(None, id, MOD_NOREPEAT, u32::from(key.0)) }.map_err(|_| os_error())
+    unsafe { RegisterHotKey(None, id, modifiers(binding), binding.vk) }.map_err(|_| os_error())
+}
+
+/// Release the hotkey registered under `id`.
+pub fn unregister_hotkey(id: i32) -> Result<(), InputError> {
+    // SAFETY: no pointers; the hotkey belongs to the calling thread.
+    unsafe { UnregisterHotKey(None, id) }.map_err(|_| os_error())
+}
+
+/// Check whether `binding` can be registered right now.
+///
+/// Registers and immediately releases the hotkey on the calling thread.
+pub fn try_hotkey(binding: &HotkeyBinding) -> Result<(), InputError> {
+    register_hotkey(HOTKEY_TEST, binding)?;
+    let _ = unregister_hotkey(HOTKEY_TEST);
+    Ok(())
+}
+
+/// Relaunch Pulsar elevated through the UAC prompt.
+pub fn relaunch_as_admin() -> Result<(), InputError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+
+    let exe = std::env::current_exe().map_err(|_| os_error())?;
+    let exe_wide: Vec<u16> = exe
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let operation: Vec<u16> = "runas\0".encode_utf16().collect();
+    // SAFETY: both strings are null-terminated and live for the duration of
+    // the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(operation.as_ptr()),
+            PCWSTR(exe_wide.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW returns a value greater than 32 on success.
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(os_error())
+    }
+}
+
+fn modifiers(binding: &HotkeyBinding) -> HOT_KEY_MODIFIERS {
+    let mut modifiers = MOD_NOREPEAT;
+    if binding.ctrl {
+        modifiers |= MOD_CONTROL;
+    }
+    if binding.alt {
+        modifiers |= MOD_ALT;
+    }
+    if binding.shift {
+        modifiers |= MOD_SHIFT;
+    }
+    if binding.win {
+        modifiers |= MOD_WIN;
+    }
+    modifiers
 }
 
 /// Wait up to `timeout_ms` for a hotkey press and return its id.

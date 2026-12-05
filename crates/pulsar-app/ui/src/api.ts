@@ -61,3 +61,25 @@ export interface RunReport {
   elapsed_ms: number;
   drift_ms: number;
 }
+
+export interface HotkeyBinding {
+  vk: number;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  win: boolean;
+  label: string;
+}
+
+export interface AppSettings {
+  theme: "dark" | "light";
+  language: "en" | "ru" | null;
+  hotkey_start_stop: HotkeyBinding;
+  hotkey_emergency_stop: HotkeyBinding;
+  always_on_top: boolean;
+}
+
+export interface ProfilesFile {
+  profiles: Profile[];
+  selected: string | null;
+}

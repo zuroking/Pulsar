@@ -59,6 +59,70 @@ body {
   font-size: 12px;
 }
 
+/* ---------- tabs ---------- */
+
+.tabs {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs__item {
+  padding: var(--space-2) var(--space-3);
+  background: transparent;
+  color: var(--text-muted);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--ease-out);
+}
+
+.tabs__item:hover {
+  color: var(--text);
+}
+
+.tabs__item.is-active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* ---------- profile bar ---------- */
+
+.profile-bar {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.profile-bar__select {
+  flex: 1;
+  min-width: 0;
+}
+
+.profile-bar__name {
+  width: 140px;
+}
+
+/* ---------- misc ---------- */
+
+.hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .panel {
   display: flex;
   flex-direction: column;
@@ -224,15 +288,15 @@ input[type="checkbox"] {
 .button--start {
   flex: 1;
   height: 44px;
-  background: var(--text);
-  color: var(--bg);
+  background: var(--start-bg);
+  color: var(--start-text);
   font-size: 14px;
   font-weight: 650;
   letter-spacing: 0.08em;
 }
 
 .button--start:hover:not(:disabled) {
-  background: #ffffff;
+  opacity: 0.9;
 }
 
 .button--stop {

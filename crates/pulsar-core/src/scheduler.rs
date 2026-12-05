@@ -35,14 +35,20 @@ impl DeadlineScheduler {
         let before = clock.now();
         self.anchor = self.anchor.saturating_add(delay);
         let now = clock.now();
-        if self.anchor.saturating_add(delay) < now {
+        // Re-anchor only for real delays: a zero delay has nothing to burst,
+        // and resetting the anchor there would discard drift correction.
+        if !delay.is_zero() && self.anchor.saturating_add(delay) < now {
             self.anchor = now;
         }
         let completed = clock.sleep_until_interruptible(self.anchor, stop);
-        // Time actually spent waiting counts as planned work, even when a stop
-        // cuts the wait short; overshoot and stalls stay visible as drift.
-        let consumed = clock.now().saturating_sub(before).min(delay);
-        self.planned = self.planned.saturating_add(consumed);
+        // A completed wait counts as fully planned (its overshoot shows up as
+        // drift); a wait cut short by stop counts only the time it consumed.
+        let counted = if completed {
+            delay
+        } else {
+            clock.now().saturating_sub(before).min(delay)
+        };
+        self.planned = self.planned.saturating_add(counted);
         let lateness = clock.now().saturating_sub(self.anchor);
         self.max_lateness = self.max_lateness.max(lateness);
         self.total_lateness = self.total_lateness.saturating_add(lateness);

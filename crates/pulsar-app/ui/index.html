@@ -14,71 +14,142 @@
         <span class="app__badge">0.1.0</span>
       </header>
 
-      <section class="panel" aria-label="Click settings">
-        <div class="field">
-          <label class="field__label" for="interval">Interval</label>
+      <nav class="tabs" role="tablist" aria-label="Views">
+        <button id="tab-button-simple" class="tabs__item is-active" data-tab="simple" role="tab" aria-selected="true" data-i18n="tabs.simple">Simple</button>
+        <button id="tab-button-settings" class="tabs__item" data-tab="settings" role="tab" aria-selected="false" data-i18n="tabs.settings">Settings</button>
+      </nav>
+
+      <section id="tab-simple" class="tab is-active" role="tabpanel" aria-labelledby="tab-button-simple">
+        <div class="profile-bar">
+          <select id="profile-select" class="input profile-bar__select"></select>
+          <input id="profile-name" class="input profile-bar__name" type="text" maxlength="40" placeholder="Name" data-i18n-placeholder="profile.nameAria" />
+          <button id="profile-save" class="button button--ghost" type="button" data-i18n="profile.save">Save</button>
+          <button id="profile-delete" class="button button--ghost" type="button" data-i18n="profile.delete">Delete</button>
+        </div>
+
+        <section class="panel" aria-label="Click settings">
+          <div class="field">
+            <label class="field__label" for="interval" data-i18n="field.interval">Interval</label>
+            <div class="field__row">
+              <input id="interval" class="input input--num" type="number" min="1" max="86400000" step="1" value="100" />
+              <span class="unit">ms</span>
+              <output id="cps" class="readout">≈ 10.0 CPS</output>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field__label" id="button-label" data-i18n="field.button">Button</span>
+            <div class="segmented" id="button" role="radiogroup" aria-labelledby="button-label">
+              <button type="button" class="segmented__item is-active" data-value="left" role="radio" aria-checked="true" data-i18n="field.left">Left</button>
+              <button type="button" class="segmented__item" data-value="middle" role="radio" aria-checked="false" data-i18n="field.middle">Middle</button>
+              <button type="button" class="segmented__item" data-value="right" role="radio" aria-checked="false" data-i18n="field.right">Right</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field__label" for="action" data-i18n="field.action">Action</label>
+            <div class="field__row">
+              <select id="action" class="input">
+                <option value="click" data-i18n="field.click">Single click</option>
+                <option value="double" data-i18n="field.double">Double click</option>
+                <option value="hold" data-i18n="field.hold">Hold</option>
+              </select>
+              <input id="hold-ms" class="input input--num" type="number" min="1" max="86400000" value="100" data-i18n-aria-label="field.holdDuration" hidden />
+              <span id="hold-unit" class="unit" hidden>ms</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field__label" id="position-label" data-i18n="field.position">Position</span>
+            <div class="field__row" role="radiogroup" aria-labelledby="position-label">
+              <label class="radio"><input type="radio" name="position" value="cursor" checked /> <span data-i18n="field.cursor">Cursor</span></label>
+              <label class="radio"><input type="radio" name="position" value="fixed" /> <span data-i18n="field.fixed">Fixed</span></label>
+              <button id="capture" type="button" class="button button--ghost" data-i18n="field.pick">Pick…</button>
+            </div>
+            <div class="field__row" id="fixed-coords" hidden>
+              <input id="pos-x" class="input input--num" type="number" value="0" data-i18n-aria-label="field.xAria" />
+              <input id="pos-y" class="input input--num" type="number" value="0" data-i18n-aria-label="field.yAria" />
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field__label" data-i18n="field.limit">Click limit</span>
+            <div class="field__row">
+              <label class="check"><input id="limit-enabled" type="checkbox" /> <span data-i18n="field.limitAfter">Stop after</span></label>
+              <input id="limit" class="input input--num" type="number" min="1" value="100" data-i18n-aria-label="field.limit" disabled />
+              <span class="unit" data-i18n="field.clicks">clicks</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" aria-label="Schedule">
+          <span class="field__label" data-i18n="schedule.title">Schedule</span>
           <div class="field__row">
-            <input id="interval" class="input input--num" type="number" min="1" max="86400000" step="1" value="100" />
-            <span class="unit">ms</span>
-            <output id="cps" class="readout">≈ 10.0 CPS</output>
+            <label class="check"><input id="schedule-enabled" type="checkbox" /> <span data-i18n="schedule.startAt">Start at</span></label>
+            <input id="schedule-time" class="input" type="time" value="12:00" disabled />
+            <label class="check"><input id="schedule-duration-enabled" type="checkbox" /> <span data-i18n="schedule.stopAfter">Stop after</span></label>
+            <input id="schedule-duration" class="input input--num" type="number" min="1" value="60" data-i18n-aria-label="schedule.durationAria" disabled />
+            <span class="unit" data-i18n="schedule.minutes">min</span>
           </div>
-        </div>
-
-        <div class="field">
-          <span class="field__label" id="button-label">Button</span>
-          <div class="segmented" id="button" role="radiogroup" aria-labelledby="button-label">
-            <button type="button" class="segmented__item is-active" data-value="left" role="radio" aria-checked="true">Left</button>
-            <button type="button" class="segmented__item" data-value="middle" role="radio" aria-checked="false">Middle</button>
-            <button type="button" class="segmented__item" data-value="right" role="radio" aria-checked="false">Right</button>
-          </div>
-        </div>
-
-        <div class="field">
-          <label class="field__label" for="action">Action</label>
           <div class="field__row">
-            <select id="action" class="input">
-              <option value="click">Single click</option>
-              <option value="double">Double click</option>
-              <option value="hold">Hold</option>
-            </select>
-            <input id="hold-ms" class="input input--num" type="number" min="1" max="86400000" value="100" aria-label="Hold duration" hidden />
-            <span id="hold-unit" class="unit" hidden>ms</span>
+            <button id="schedule-arm" class="button button--ghost" type="button" data-i18n="schedule.arm">Arm</button>
+            <button id="schedule-cancel" class="button button--ghost" type="button" data-i18n="schedule.cancel" disabled>Cancel</button>
+            <span id="schedule-status" class="readout"></span>
           </div>
-        </div>
+        </section>
+      </section>
 
-        <div class="field">
-          <span class="field__label" id="position-label">Position</span>
-          <div class="field__row" role="radiogroup" aria-labelledby="position-label">
-            <label class="radio"><input type="radio" name="position" value="cursor" checked /> Cursor</label>
-            <label class="radio"><input type="radio" name="position" value="fixed" /> Fixed</label>
-            <button id="capture" type="button" class="button button--ghost">Pick…</button>
+      <section id="tab-settings" class="tab" role="tabpanel" aria-labelledby="tab-button-settings" hidden>
+        <section class="panel" aria-label="Settings">
+          <div class="field">
+            <span class="field__label" data-i18n="settings.theme">Theme</span>
+            <div class="segmented" id="theme">
+              <button type="button" class="segmented__item is-active" data-value="dark" data-i18n="settings.dark">Dark</button>
+              <button type="button" class="segmented__item" data-value="light" data-i18n="settings.light">Light</button>
+            </div>
           </div>
-          <div class="field__row" id="fixed-coords" hidden>
-            <input id="pos-x" class="input input--num" type="number" value="0" aria-label="X coordinate" />
-            <input id="pos-y" class="input input--num" type="number" value="0" aria-label="Y coordinate" />
-          </div>
-        </div>
 
-        <div class="field">
-          <span class="field__label">Click limit</span>
+          <div class="field">
+            <span class="field__label" data-i18n="settings.language">Language</span>
+            <div class="segmented" id="language">
+              <button type="button" class="segmented__item is-active" data-value="en">English</button>
+              <button type="button" class="segmented__item" data-value="ru">Русский</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field__label" data-i18n="settings.hotkeys">Hotkeys</span>
+            <div class="field__row">
+              <span class="unit" data-i18n="settings.startStop">Start / stop</span>
+              <button id="hotkey-start-stop" class="button button--ghost" type="button">F6</button>
+              <span class="unit" data-i18n="settings.emergencyStop">Emergency stop</span>
+              <button id="hotkey-emergency" class="button button--ghost" type="button">Esc</button>
+            </div>
+          </div>
+
           <div class="field__row">
-            <label class="check"><input id="limit-enabled" type="checkbox" /> Stop after</label>
-            <input id="limit" class="input input--num" type="number" min="1" value="100" aria-label="Click limit" disabled />
-            <span class="unit">clicks</span>
+            <label class="check"><input id="setting-always-on-top" type="checkbox" /> <span data-i18n="settings.alwaysOnTop">Always on top</span></label>
+            <label class="check"><input id="setting-autostart" type="checkbox" /> <span data-i18n="settings.autostart">Start with Windows</span></label>
           </div>
-        </div>
+
+          <div class="field">
+            <span class="field__label" data-i18n="settings.admin">Administrator</span>
+            <p class="hint" data-i18n="settings.adminHint">Clicking into elevated windows needs administrator rights.</p>
+            <button id="relaunch-admin" class="button button--ghost" type="button" data-i18n="settings.relaunchAdmin">Relaunch as administrator</button>
+          </div>
+        </section>
       </section>
 
       <footer class="controls">
         <div class="controls__buttons">
-          <button id="start" class="button button--start" type="button">START</button>
-          <button id="stop" class="button button--stop" type="button" disabled>STOP</button>
+          <button id="start" class="button button--start" type="button" data-i18n="action.start">START</button>
+          <button id="stop" class="button button--stop" type="button" data-i18n="action.stop" disabled>STOP</button>
         </div>
         <div class="status" aria-live="polite">
           <span id="status" class="status__text">Idle</span>
           <span id="progress" class="status__numbers"></span>
         </div>
-        <p class="hotkeys">F6 start/stop · Esc stop</p>
+        <p id="hotkey-hint" class="hotkeys"></p>
       </footer>
     </main>
     <script type="module" src="/src/main.ts"></script>

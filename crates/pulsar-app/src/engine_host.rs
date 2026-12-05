@@ -1,9 +1,10 @@
 //! Owns the engine worker thread and the shared run state.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use pulsar_core::engine::{RunObserver, RunOutcome, StopReason, run_observed};
 use pulsar_core::model::{Profile, ProfileError};
@@ -27,7 +28,7 @@ mod pacing_tests {
 
     use super::{HighResolutionTimer, StopEvent, WindowsClock};
 
-    fn measure(interval_ms: u64, duration_ms: u64) {
+    fn measure(interval_ms: u64, duration_ms: u64) -> f64 {
         let _timer = HighResolutionTimer::acquire();
         let stop_event = Arc::new(StopEvent::create().expect("stop event is available"));
         let clock = WindowsClock::new(stop_event);
@@ -54,14 +55,20 @@ mod pacing_tests {
             outcome.max_lateness,
             outcome.drift,
         );
+        cps
     }
 
     #[test]
     #[ignore = "uses the real clock; run manually"]
     fn real_clock_pacing() {
-        measure(100, 2000);
-        measure(10, 2000);
-        measure(1, 2000);
+        // D9: 100 CPS must stay within ±1% over a minute.
+        let cps = measure(10, 60_000);
+        assert!(
+            (cps - 100.0).abs() < 1.0,
+            "target 100 CPS, measured {cps:.2}"
+        );
+        measure(100, 2_000);
+        measure(1, 2_000);
     }
 
     #[test]
@@ -98,7 +105,8 @@ pub const EVENT_PROGRESS: &str = "engine://progress";
 pub const EVENT_STOPPED: &str = "engine://stopped";
 
 enum EngineCommand {
-    Start(Profile),
+    /// Start a run; the epoch is the stop epoch at queueing time.
+    Start(Profile, u64),
 }
 
 /// Handle to the engine worker.
@@ -107,6 +115,8 @@ pub struct EngineHost {
     stop: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     stop_event: Arc<StopEvent>,
+    /// Bumped on every stop request; lets a queued Start detect a later stop.
+    stop_epoch: Arc<AtomicU64>,
     last_profile: Mutex<Option<Profile>>,
 }
 
@@ -119,14 +129,18 @@ impl EngineHost {
         let (sender, receiver) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(false));
+        let stop_epoch = Arc::new(AtomicU64::new(0));
         let host = Self {
             sender,
             stop: Arc::clone(&stop),
             running: Arc::clone(&running),
             stop_event: Arc::clone(&stop_event),
+            stop_epoch: Arc::clone(&stop_epoch),
             last_profile: Mutex::new(None),
         };
-        thread::spawn(move || worker(&receiver, &stop, &running, &app, &stop_event));
+        thread::spawn(move || {
+            worker(&receiver, &stop, &running, &stop_epoch, &app, &stop_event);
+        });
         Ok(host)
     }
 
@@ -138,15 +152,34 @@ impl EngineHost {
             .last_profile
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(profile.clone());
+        self.send_start(profile)
+    }
+
+    /// Queue a start carrying the current stop epoch, so the worker can tell
+    /// whether a stop arrived after the start was queued.
+    fn send_start(&self, profile: Profile) -> Result<(), AppError> {
+        let epoch = self.stop_epoch.load(Ordering::SeqCst);
         self.sender
-            .send(EngineCommand::Start(profile))
+            .send(EngineCommand::Start(profile, epoch))
             .map_err(|error| AppError::EngineUnavailable(error.to_string()))
     }
 
     /// Ask the engine to stop; safe to call from any thread.
     pub fn stop(&self) {
+        // The epoch is bumped before the flag is set: a Start queued before
+        // this stop will see a newer epoch and not clear the flag.
+        self.stop_epoch.fetch_add(1, Ordering::SeqCst);
         self.stop.store(true, Ordering::Relaxed);
         self.stop_event.signal();
+    }
+
+    /// Stop the current run and wait until it has released any held button.
+    pub fn stop_and_wait(&self, timeout: Duration) {
+        self.stop();
+        let deadline = Instant::now() + timeout;
+        while self.is_running() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -165,9 +198,9 @@ impl EngineHost {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(profile) = last
-            && let Err(error) = self.sender.send(EngineCommand::Start(profile))
+            && let Err(error) = self.send_start(profile)
         {
-            eprintln!("warning: could not restart the last profile: {error}");
+            tracing::warn!("could not restart the last profile: {error}");
         }
     }
 }
@@ -176,13 +209,17 @@ fn worker(
     receiver: &Receiver<EngineCommand>,
     stop: &AtomicBool,
     running: &AtomicBool,
+    stop_epoch: &AtomicU64,
     app: &AppHandle,
     stop_event: &Arc<StopEvent>,
 ) {
     let mut rng = rand::rng();
-    while let Ok(EngineCommand::Start(profile)) = receiver.recv() {
-        stop.store(false, Ordering::Relaxed);
-        stop_event.reset();
+    while let Ok(EngineCommand::Start(profile, epoch)) = receiver.recv() {
+        // A stop that arrived after this Start was queued must not be lost.
+        if stop_epoch.load(Ordering::SeqCst) == epoch {
+            stop.store(false, Ordering::Relaxed);
+            stop_event.reset();
+        }
         running.store(true, Ordering::Relaxed);
         let _ = app.emit(EVENT_STARTED, ());
         set_hud_visible(app, true);
@@ -317,7 +354,7 @@ fn set_hud_visible(app: &AppHandle, visible: bool) {
             HUD_PLACED.store(true, Ordering::Relaxed);
         }
         if let Err(error) = show_no_activate(&hud) {
-            eprintln!("warning: could not show the HUD: {error}");
+            tracing::warn!("could not show the HUD: {error}");
         }
     } else {
         let _ = hud.hide();

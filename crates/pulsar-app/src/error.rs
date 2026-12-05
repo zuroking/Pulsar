@@ -9,4 +9,6 @@ pub enum AppError {
     InvalidProfile(#[from] ProfileError),
     #[error("engine is not available: {0}")]
     EngineUnavailable(String),
+    #[error("storage error: {0}")]
+    Storage(String),
 }

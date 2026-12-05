@@ -51,8 +51,9 @@ fn re_anchors_instead_of_bursting_after_a_stall() {
     // The next wait is scheduled from the new anchor, not from the old one.
     assert!(scheduler.wait(&clock, Duration::from_millis(10), &stop));
     assert_eq!(clock.now(), Duration::from_millis(35));
-    // Only the second wait counted as planned work: the stall was dropped.
-    assert_eq!(scheduler.planned(), Duration::from_millis(10));
+    // Both requested waits count as planned; the 15 ms stall stays visible
+    // as elapsed time beyond the plan.
+    assert_eq!(scheduler.planned(), Duration::from_millis(20));
 }
 
 #[test]
