@@ -98,6 +98,14 @@ body {
   overflow-y: auto;
 }
 
+/* CSS `display` overrides the UA rule for [hidden], so hide explicitly. */
+.tab[hidden],
+.field__row[hidden],
+.input[hidden],
+.unit[hidden] {
+  display: none;
+}
+
 /* ---------- profile bar ---------- */
 
 .profile-bar {

@@ -29,9 +29,9 @@ Pulsar's design system. The executable tokens live in
 | UI | Inter Variable |
 | Numbers (interval, CPS, coordinates) | JetBrains Mono |
 
-Both fonts are bundled with the app so the interface looks identical on
-every machine. Until the font files are added (M5), the UI falls back to the
-system fonts declared after them in the tokens.
+Both fonts are bundled with the app through `@fontsource-variable/inter` and
+`@fontsource/jetbrains-mono`, imported by the frontend entry point, so the
+interface looks identical on every machine.
 
 ## Spacing, shape, motion
 

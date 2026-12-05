@@ -31,7 +31,7 @@
   --start-text: #0d0d0f;
 
   /* Typography */
-  --font-ui: "Inter Variable", Inter, "Segoe UI", system-ui, sans-serif;
+  --font-ui: "Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 
   /* Spacing (4 px scale) */
