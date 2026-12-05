@@ -1,0 +1,25 @@
+# Rust
+/target
+**/target
+*.rs.bk
+
+# Node / Vite
+node_modules/
+dist/
+*.local
+
+# Tauri
+crates/pulsar-app/gen/schemas/
+
+# Local agent overrides
+AGENTS.override.md
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Logs and OS noise
+*.log
+Thumbs.db
+desktop.ini
