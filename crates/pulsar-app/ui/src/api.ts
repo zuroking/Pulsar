@@ -46,6 +46,7 @@ export interface CursorPosition {
 export interface ProgressReport {
   clicks: number;
   cps: number;
+  mean_interval_ms: number | null;
   min_interval_ms: number | null;
   max_interval_ms: number | null;
 }

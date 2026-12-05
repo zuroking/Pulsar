@@ -3,7 +3,6 @@ import { listen } from "@tauri-apps/api/event";
 
 import type {
   AppSettings,
-  CursorPosition,
   HotkeyBinding,
   MouseButton,
   Profile,
@@ -13,27 +12,14 @@ import type {
   Status,
   Step,
 } from "./api";
+import { captureCursorPosition } from "./capture";
 import { formatProgress } from "./format";
+import { CpsGraph } from "./graph";
 import { applyTranslations, setLanguage, systemLanguage, t } from "./i18n";
 import { dispatch, getState, subscribe } from "./store";
+import { mountSequenceEditor } from "./views/sequence";
 
-const MAX_DELAY_MS = 86_400_000;
-
-function byId<T extends HTMLElement>(id: string): T {
-  const element = document.getElementById(id);
-  if (!element) {
-    throw new Error(`missing element #${id}`);
-  }
-  return element as T;
-}
-
-function clampNumber(raw: string, min: number, max: number, fallback: number): number {
-  const value = Number.parseInt(raw, 10);
-  if (Number.isNaN(value)) {
-    return fallback;
-  }
-  return Math.min(max, Math.max(min, value));
-}
+import { MAX_DELAY_MS, byId, clampNumber } from "./util";
 
 function newId(): string {
   if (typeof crypto.randomUUID === "function") {
@@ -66,6 +52,11 @@ const statusText = byId<HTMLSpanElement>("status");
 const progressText = byId<HTMLSpanElement>("progress");
 const hotkeyHint = byId<HTMLParagraphElement>("hotkey-hint");
 
+const statClicks = byId<HTMLSpanElement>("stat-clicks");
+const statInterval = byId<HTMLSpanElement>("stat-interval");
+const statCps = byId<HTMLSpanElement>("stat-cps");
+const statDrift = byId<HTMLSpanElement>("stat-drift");
+
 const profileSelect = byId<HTMLSelectElement>("profile-select");
 const profileName = byId<HTMLInputElement>("profile-name");
 const profileSave = byId<HTMLButtonElement>("profile-save");
@@ -86,10 +77,15 @@ const alwaysOnTop = byId<HTMLInputElement>("setting-always-on-top");
 const autostart = byId<HTMLInputElement>("setting-autostart");
 const relaunchAdmin = byId<HTMLButtonElement>("relaunch-admin");
 
+const graph = new CpsGraph(byId<HTMLCanvasElement>("cps-graph"));
+const sequenceEditor = mountSequenceEditor(showError);
+
 let selectedButton: MouseButton = "left";
 let capturing: "start_stop" | "emergency" | null = null;
 /** The profile currently loaded into the form, if any. */
 let loadedProfile: Profile | null = null;
+/** The tab whose editor Start and Save use. */
+let activeTab: "simple" | "sequence" | "settings" = "simple";
 
 // ---------- rendering ----------
 
@@ -104,6 +100,18 @@ function render(): void {
     : t(state.statusKey);
   statusText.classList.toggle("is-running", state.running);
   progressText.textContent = state.progress;
+
+  statClicks.textContent = `${state.stats.clicks} ${t("field.clicks")}`;
+  statInterval.textContent =
+    state.stats.meanIntervalMs === null
+      ? ""
+      : t("stats.meanInterval", { value: state.stats.meanIntervalMs.toFixed(2) });
+  statCps.textContent = state.stats.cps === null ? "" : `${state.stats.cps.toFixed(1)} CPS`;
+  statDrift.textContent =
+    state.stats.driftMs === null
+      ? ""
+      : t("stats.drift", { value: state.stats.driftMs.toFixed(2) });
+
   hotkeyHint.textContent = t("hotkey.hint", {
     startStop: state.settings?.hotkey_start_stop.label ?? "F6",
     emergencyStop: state.settings?.hotkey_emergency_stop.label ?? "Esc",
@@ -117,10 +125,21 @@ function render(): void {
   }
 }
 
+function showError(message: string): void {
+  dispatch({ statusKey: "status.stopped", statusDetail: message });
+}
+
+function setScheduleState(key: string, time = ""): void {
+  dispatch({ scheduleKey: key, scheduleTime: time });
+  scheduleCancel.disabled = key !== "schedule.armed";
+  scheduleArm.disabled = key === "schedule.armed";
+}
+
 // ---------- tabs ----------
 
 for (const button of document.querySelectorAll<HTMLButtonElement>(".tabs__item")) {
   button.addEventListener("click", () => {
+    activeTab = (button.dataset.tab ?? "simple") as typeof activeTab;
     for (const item of document.querySelectorAll<HTMLButtonElement>(".tabs__item")) {
       const active = item === button;
       item.classList.toggle("is-active", active);
@@ -131,6 +150,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(".tabs__item")
       tab.classList.toggle("is-active", active);
       tab.hidden = !active;
     }
+    renderProfileSelect();
   });
 }
 
@@ -169,8 +189,10 @@ bindSegmented(themeGroup, (value) => {
 bindSegmented(languageGroup, (value) => {
   const language = value === "ru" ? "ru" : "en";
   setLanguage(language);
+  sequenceEditor.refresh();
   void updateSettings({ language });
 });
+
 // ---------- simple form ----------
 
 function selectedPositionMode(): "cursor" | "fixed" {
@@ -181,9 +203,7 @@ function selectedPositionMode(): "cursor" | "fixed" {
 function updateCps(): void {
   const interval = clampNumber(intervalInput.value, 1, MAX_DELAY_MS, 100);
   const hold =
-    actionSelect.value === "hold"
-      ? clampNumber(holdInput.value, 1, MAX_DELAY_MS, 100)
-      : 0;
+    actionSelect.value === "hold" ? clampNumber(holdInput.value, 1, MAX_DELAY_MS, 100) : 0;
   cpsOutput.textContent = `≈ ${(1000 / (interval + hold)).toFixed(1)} CPS`;
 }
 
@@ -225,7 +245,7 @@ function formStep(): Step {
   };
 }
 
-function buildProfile(id: string | null): Profile {
+function buildSimpleProfile(id: string | null): Profile {
   // The simple form cannot edit these, so keep what the loaded profile had.
   const preserved = loadedProfile && loadedProfile.id === id ? loadedProfile : null;
   return {
@@ -240,8 +260,25 @@ function buildProfile(id: string | null): Profile {
   };
 }
 
+/** The profile built from the editor of the active tab. */
+function buildActiveProfile(): Profile {
+  if (activeTab !== "sequence") {
+    return buildSimpleProfile(getState().selectedId);
+  }
+  const meta = sequenceEditor.meta();
+  return {
+    id: getState().selectedId ?? newId(),
+    name: profileName.value.trim() || "Default",
+    steps: sequenceEditor.steps(),
+    repeat: meta.repeat,
+    jitter_percent: meta.jitterPercent,
+    click_limit: meta.clickLimit,
+  };
+}
+
 function loadProfileIntoForm(profile: Profile): void {
   loadedProfile = profile;
+  sequenceEditor.load(profile);
   const step = profile.steps[0];
   if (!step) {
     return;
@@ -291,32 +328,21 @@ for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="pos
 }
 
 captureButton.addEventListener("click", () => {
-  let remaining = 3;
-  captureButton.disabled = true;
-  captureButton.textContent = t("field.pickCountdown", { n: remaining });
-  const timer = window.setInterval(() => {
-    remaining -= 1;
-    if (remaining > 0) {
-      captureButton.textContent = t("field.pickCountdown", { n: remaining });
-      return;
-    }
-    window.clearInterval(timer);
-    captureButton.disabled = false;
-    captureButton.textContent = t("field.pick");
-    void invoke<CursorPosition>("capture_cursor_position")
-      .then((position) => {
-        posX.value = String(position.x);
-        posY.value = String(position.y);
-        const fixedRadio = document.querySelector<HTMLInputElement>(
-          'input[name="position"][value="fixed"]',
-        );
-        if (fixedRadio) {
-          fixedRadio.checked = true;
-          fixedRadio.dispatchEvent(new Event("change"));
-        }
-      })
-      .catch((error: unknown) => showError(String(error)));
-  }, 1000);
+  captureCursorPosition(
+    captureButton,
+    (position) => {
+      posX.value = String(position.x);
+      posY.value = String(position.y);
+      const fixedRadio = document.querySelector<HTMLInputElement>(
+        'input[name="position"][value="fixed"]',
+      );
+      if (fixedRadio) {
+        fixedRadio.checked = true;
+        fixedRadio.dispatchEvent(new Event("change"));
+      }
+    },
+    showError,
+  );
 });
 
 limitEnabled.addEventListener("change", () => {
@@ -340,10 +366,13 @@ function renderProfileSelect(): void {
   }
   profileSelect.value = state.selectedId ?? "";
   profileDelete.disabled = state.selectedId === null;
+  const selected = state.profiles.profiles.find(
+    (saved) => saved.id === state.selectedId,
+  );
   profileSave.disabled =
-    state.selectedId !== null &&
-    (state.profiles.profiles.find((saved) => saved.id === state.selectedId)?.steps
-      .length ?? 0) > 1;
+    selected !== undefined &&
+    selected.steps.length !== 1 &&
+    activeTab === "simple";
 }
 
 profileSelect.addEventListener("change", () => {
@@ -357,6 +386,7 @@ profileSelect.addEventListener("change", () => {
     );
   } else {
     profileName.value = "";
+    sequenceEditor.reset();
   }
   renderProfileSelect();
 });
@@ -365,7 +395,7 @@ profileSave.addEventListener("click", () => {
   void (async () => {
     try {
       const file = await invoke<ProfilesFile>("save_profile", {
-        profile: buildProfile(getState().selectedId),
+        profile: buildActiveProfile(),
       });
       dispatch({ profiles: file, selectedId: file.selected });
       renderProfileSelect();
@@ -403,7 +433,9 @@ function applyTheme(theme: "dark" | "light"): void {
   document.documentElement.dataset.theme = theme;
 }
 
-async function updateSettings(patch: Partial<AppSettings>): Promise<void> {
+let saveQueue: Promise<void> = Promise.resolve();
+
+function updateSettings(patch: Partial<AppSettings>): Promise<void> {
   // Serialize saves so two quick changes cannot overwrite each other.
   const task = async (): Promise<void> => {
     const current = getState().settings;
@@ -426,8 +458,6 @@ async function updateSettings(patch: Partial<AppSettings>): Promise<void> {
   saveQueue = result;
   return result;
 }
-
-let saveQueue: Promise<void> = Promise.resolve();
 
 alwaysOnTop.addEventListener("change", () => {
   void updateSettings({ always_on_top: alwaysOnTop.checked });
@@ -535,7 +565,7 @@ scheduleArm.addEventListener("click", () => {
       await invoke("schedule_run", {
         startAtMs: startAt,
         durationMs,
-        profile: buildProfile(getState().selectedId),
+        profile: buildActiveProfile(),
       });
     } catch (error) {
       showError(String(error));
@@ -562,12 +592,6 @@ function scheduleStartAt(): number | null {
   return target.getTime();
 }
 
-function setScheduleState(key: string, time = ""): void {
-  dispatch({ scheduleKey: key, scheduleTime: time });
-  scheduleCancel.disabled = key !== "schedule.armed";
-  scheduleArm.disabled = key === "schedule.armed";
-}
-
 void listen<number>("schedule://armed", ({ payload }) => {
   const time = new Date(payload).toLocaleTimeString([], {
     hour: "2-digit",
@@ -584,10 +608,6 @@ void listen<string>("schedule://failed", ({ payload }) => {
 
 // ---------- engine events ----------
 
-function showError(message: string): void {
-  dispatch({ statusKey: "status.stopped", statusDetail: message });
-}
-
 // Counts engine events so a stale `get_status` snapshot cannot overwrite
 // newer live state.
 let engineEvents = 0;
@@ -598,15 +618,29 @@ function noteEngineEvent(): void {
 
 void listen("engine://started", () => {
   noteEngineEvent();
-  dispatch({ running: true, statusKey: "status.running", statusDetail: "", progress: "" });
+  graph.clear();
+  dispatch({
+    running: true,
+    statusKey: "status.running",
+    statusDetail: "",
+    progress: "",
+    stats: { clicks: 0, meanIntervalMs: null, cps: null, driftMs: null },
+  });
 });
 
 void listen<ProgressReport>("engine://progress", ({ payload }) => {
   noteEngineEvent();
+  graph.push(payload.cps);
   dispatch({
     running: true,
     statusKey: "status.running",
     progress: formatProgress(payload.clicks, payload.cps),
+    stats: {
+      clicks: payload.clicks,
+      meanIntervalMs: payload.mean_interval_ms,
+      cps: payload.cps,
+      driftMs: null,
+    },
   });
 });
 
@@ -621,12 +655,18 @@ void listen<RunReport>("engine://stopped", ({ payload }) => {
     statusKey: "status.stopped",
     statusDetail: payload.error ? `${t(reasonKey)}: ${payload.error}` : t(reasonKey),
     progress: `${payload.clicks} ${t("field.clicks")}`,
+    stats: {
+      clicks: payload.clicks,
+      meanIntervalMs: payload.mean_interval_ms,
+      cps: payload.mean_cps,
+      driftMs: payload.drift_ms,
+    },
   });
 });
 
 startButton.addEventListener("click", () => {
-  void invoke("start_run", { profile: buildProfile(getState().selectedId) }).catch(
-    (error: unknown) => showError(String(error)),
+  void invoke("start_run", { profile: buildActiveProfile() }).catch((error: unknown) =>
+    showError(String(error)),
   );
 });
 
@@ -649,8 +689,8 @@ async function bootstrap(): Promise<void> {
   try {
     settings = await invoke<AppSettings>("get_settings");
   } catch (error) {
-    // A corrupted settings file must not brick the UI; defaults will
-    // overwrite it on the first save.
+    // A corrupted settings file must not brick the UI; defaults overwrite it
+    // on the first save.
     showError(String(error));
     settings = DEFAULT_SETTINGS;
   }
@@ -662,6 +702,7 @@ async function bootstrap(): Promise<void> {
   setSegmented(themeGroup, settings.theme);
   setSegmented(languageGroup, language);
   alwaysOnTop.checked = settings.always_on_top;
+  sequenceEditor.refresh();
 
   try {
     autostart.checked = await invoke<boolean>("get_autostart");
@@ -686,8 +727,7 @@ async function bootstrap(): Promise<void> {
   const snapshotAt = engineEvents;
   try {
     const status = await invoke<Status>("get_status");
-    const state = getState();
-    if (engineEvents === snapshotAt && !state.running) {
+    if (engineEvents === snapshotAt && !getState().running) {
       dispatch({
         running: status.running,
         statusKey: status.running ? "status.running" : "status.idle",

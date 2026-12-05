@@ -15,6 +15,7 @@ use crate::error::AppError;
 use crate::platform::windows::{
     HighResolutionTimer, StopEvent, WindowsClock, WindowsInput, show_no_activate,
 };
+use crate::storage;
 
 #[cfg(test)]
 mod pacing_tests {
@@ -234,8 +235,10 @@ fn worker(
         let mut observer = ProgressEmitter { app: app.clone() };
         let result = run_observed(&profile, &clock, &mut input, stop, &mut rng, &mut observer);
 
-        running.store(false, Ordering::Relaxed);
+        // Save the HUD position before clearing the running flag: the tray
+        // quit path can exit the process as soon as `is_running()` is false.
         set_hud_visible(app, false);
+        running.store(false, Ordering::Relaxed);
         let _ = app.emit(EVENT_STOPPED, RunReport::from_result(&result));
     }
 }
@@ -245,6 +248,7 @@ fn worker(
 pub struct ProgressReport {
     pub clicks: u64,
     pub cps: f64,
+    pub mean_interval_ms: Option<f64>,
     pub min_interval_ms: Option<f64>,
     pub max_interval_ms: Option<f64>,
 }
@@ -260,6 +264,7 @@ impl RunObserver for ProgressEmitter {
             ProgressReport {
                 clicks: summary.clicks,
                 cps,
+                mean_interval_ms: summary.mean_interval.map(millis),
                 min_interval_ms: summary.min_interval.map(millis),
                 max_interval_ms: summary.max_interval.map(millis),
             },
@@ -326,40 +331,78 @@ fn millis(duration: std::time::Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-/// Show or hide the floating HUD. It is placed at the bottom center of the
-/// primary monitor the first time it appears; afterwards the user's drag
-/// position is kept.
+/// Saved HUD position in physical screen pixels.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct HudPosition {
+    x: i32,
+    y: i32,
+}
+
+fn hud_position_path() -> Result<std::path::PathBuf, AppError> {
+    Ok(storage::data_dir()?.join("hud.json"))
+}
+
+fn load_hud_position() -> Option<HudPosition> {
+    let Ok(path) = hud_position_path() else {
+        return None;
+    };
+    match storage::load_json(&path) {
+        Ok(position) => position,
+        Err(error) => {
+            tracing::warn!("could not read the HUD position, using the default: {error}");
+            None
+        }
+    }
+}
+
+fn save_hud_position(position: HudPosition) {
+    let Ok(path) = hud_position_path() else {
+        return;
+    };
+    if let Err(error) = storage::save_json(&path, &position) {
+        tracing::warn!("could not save the HUD position: {error}");
+    }
+}
+
+/// Show or hide the floating HUD at its saved position (bottom center of the
+/// primary monitor the first time).
 fn set_hud_visible(app: &AppHandle, visible: bool) {
-    use std::sync::atomic::AtomicBool;
-
-    static HUD_PLACED: AtomicBool = AtomicBool::new(false);
-
     let Some(hud) = app.get_webview_window("hud") else {
         return;
     };
     if visible {
-        if !HUD_PLACED.load(Ordering::Relaxed)
-            && let Ok(Some(monitor)) = hud.primary_monitor()
-        {
-            let screen = monitor.size();
-            let scale = monitor.scale_factor();
-            let size = hud
-                .outer_size()
-                .unwrap_or(tauri::PhysicalSize::new(280, 56));
-            let x = (i64::from(screen.width) - i64::from(size.width)) / 2;
-            let y = i64::from(screen.height)
-                - i64::from(size.height)
-                - i64::from((48.0 * scale) as u32);
-            let _ = hud.set_position(tauri::PhysicalPosition::new(
-                x.max(0) as i32,
-                y.max(0) as i32,
-            ));
-            HUD_PLACED.store(true, Ordering::Relaxed);
+        match load_hud_position() {
+            Some(saved) => {
+                let _ = hud.set_position(tauri::PhysicalPosition::new(saved.x, saved.y));
+            }
+            None => {
+                if let Ok(Some(monitor)) = hud.primary_monitor() {
+                    let screen = monitor.size();
+                    let scale = monitor.scale_factor();
+                    let size = hud
+                        .outer_size()
+                        .unwrap_or(tauri::PhysicalSize::new(280, 56));
+                    let x = (i64::from(screen.width) - i64::from(size.width)) / 2;
+                    let y = i64::from(screen.height)
+                        - i64::from(size.height)
+                        - i64::from((48.0 * scale) as u32);
+                    let _ = hud.set_position(tauri::PhysicalPosition::new(
+                        x.max(0) as i32,
+                        y.max(0) as i32,
+                    ));
+                }
+            }
         }
         if let Err(error) = show_no_activate(&hud) {
             tracing::warn!("could not show the HUD: {error}");
         }
     } else {
+        if let Ok(position) = hud.outer_position() {
+            save_hud_position(HudPosition {
+                x: position.x,
+                y: position.y,
+            });
+        }
         let _ = hud.hide();
     }
 }

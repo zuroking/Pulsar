@@ -2,6 +2,14 @@
 
 import type { AppSettings, ProfilesFile } from "./api";
 
+/** Live and final numbers of the current or last run. */
+export interface StatsState {
+  clicks: number;
+  meanIntervalMs: number | null;
+  cps: number | null;
+  driftMs: number | null;
+}
+
 export interface AppState {
   settings: AppSettings | null;
   profiles: ProfilesFile;
@@ -12,11 +20,19 @@ export interface AppState {
   /** Extra text appended to the status line (errors, details). */
   statusDetail: string;
   progress: string;
+  stats: StatsState;
   /** i18n key of the schedule status line. */
   scheduleKey: string;
   /** `{time}` placeholder for the schedule status line. */
   scheduleTime: string;
 }
+
+const initialStats: StatsState = {
+  clicks: 0,
+  meanIntervalMs: null,
+  cps: null,
+  driftMs: null,
+};
 
 const initial: AppState = {
   settings: null,
@@ -26,6 +42,7 @@ const initial: AppState = {
   statusKey: "status.idle",
   statusDetail: "",
   progress: "",
+  stats: initialStats,
   scheduleKey: "",
   scheduleTime: "",
 };
@@ -37,9 +54,17 @@ export function getState(): AppState {
   return state;
 }
 
-/** Merge `patch` into the state and notify every subscriber. */
-export function dispatch(patch: Partial<AppState>): void {
-  state = { ...state, ...patch };
+/** State update: either a patch object or a pure reducer function. */
+export type StateUpdate =
+  | Partial<AppState>
+  | ((current: AppState) => AppState);
+
+/** Apply `update` to the state and notify every subscriber. */
+export function dispatch(update: StateUpdate): void {
+  state =
+    typeof update === "function"
+      ? update(state)
+      : { ...state, ...update };
   for (const listener of listeners) {
     listener();
   }
